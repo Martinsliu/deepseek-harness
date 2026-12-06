@@ -12,9 +12,13 @@ import Hmr from '@deepseek-ai/dsh-hmr'
 import DefaultModel from '@deepseek-ai/dsh-agent-default-model'
 import Settings from '../src/index.ts'
 
-export async function configurationFixture(
-  options: { schema?: z; apply?: (ctx: Context, config: unknown) => void; hmr?: boolean; overlay?: string } = {},
-) {
+export async function configurationFixture(options: {
+  schema?: z
+  apply?: (ctx: Context, config: unknown) => void
+  hmr?: boolean
+  overlay?: string
+  presetRegistry?: boolean
+} = {}) {
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'settings-config-')))
   const dir = join(home, 'profiles', 'test')
   onTestFinished(() => { rmSync(home, { recursive: true, force: true }) })
@@ -23,13 +27,19 @@ export async function configurationFixture(
   mkdirSync(bundle, { recursive: true })
   writeFileSync(join(home, 'package.json'), '{"name":"test-installation"}\n')
   writeFileSync(join(bundle, 'package.json'), JSON.stringify({ name: 'test-bundle', version: '1.0.0', dsh: { bundle: { patch: 'cordis.patch.yml' } } }))
-  writeFileSync(join(bundle, 'cordis.patch.yml'), JSON.stringify([{ insert: [
+  const inserted: Array<{ id: string; name: string; config?: object }> = [
     { id: 'config-editor', name: 'cordis:editor' },
     { id: 'settings', name: 'cordis:settings' },
     { id: 'default-model', name: 'cordis:model', config: { provider: 'test', model: 'original' } },
     { id: 'first', name: 'cordis:probe', config: { ordinary: 'fixed', token: 'private' } },
     { id: 'second', name: 'cordis:probe', config: { ordinary: 'second' } },
-  ] }]))
+  ]
+  // Only the removed-section import needs an entry whose id differs from its section, and that entry
+  // joins the composition other cases count rows on, so it stays opt-in.
+  if (options.presetRegistry === true) {
+    inserted.push({ id: 'agent-preset-registry', name: 'cordis:preset-registry', config: { default: 'standard' } })
+  }
+  writeFileSync(join(bundle, 'cordis.patch.yml'), JSON.stringify([{ insert: inserted }]))
   writeFileSync(join(dir, 'cordis.yml'), '[]\n')
   const overlayPath = join(home, 'overlay.patch.yml')
   if (options.overlay !== undefined) writeFileSync(overlayPath, options.overlay)
@@ -42,12 +52,21 @@ export async function configurationFixture(
     Config: options.schema ?? z.object({ ordinary: z.string().required(), count: z.number().min(1).default(2).volatile(), token: z.string().role('secret').volatile(), list: z.array(z.object({ name: z.string().required(), token: z.string().role('secret') })).volatile() }),
     apply: options.apply ?? (() => {}),
   }
+  // Mirrors the shipped preset registry: an ordinary required `default` beside volatile fields.
+  const PresetRegistry = {
+    Config: z.object({
+      default: z.string().required(),
+      selectedDefault: z.string().volatile(),
+      modeSelectionEnabled: z.boolean().default(true).volatile(),
+    }),
+    apply: () => {},
+  }
   const start = async (): Promise<Context> => {
     const ctx = await boot('test', join(dir, 'cordis.yml'), readProfilePatches('test', profile), (ctx) => {
       ctx.provide('profileContext', profile)
       ctx.provide('appReady', { onReady: (listener: () => void) => { listener(); return () => {} } })
       Object.assign(ctx.loader.builtins, {
-        editor: ConfigEditor, settings: Settings, model: DefaultModel, probe: Probe,
+        editor: ConfigEditor, settings: Settings, model: DefaultModel, probe: Probe, 'preset-registry': PresetRegistry,
       })
     })
     onTestFinished(async () => { await ctx.fiber.dispose() })

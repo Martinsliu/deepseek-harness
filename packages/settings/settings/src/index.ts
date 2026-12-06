@@ -199,10 +199,21 @@ function member(node: unknown, key: string, own = false): unknown {
 
 /** Entry ids of the removed `settings.yaml` sections whose owning entry carries another id. */
 const LEGACY_SECTION_ENTRIES: Record<string, string> = {
+  'agent-presets': 'agent-preset-registry',
+  'subagent-model-selection': 'subagent-model-selection-settings',
   'ui-developer-tools': 'ui-settings',
   'ui-onboarding': 'ui-settings-general',
   /* v8 ignore next -- the base bundle composes one shell executor per platform */
   shell: process.platform === 'win32' ? 'pwsh-sandbox' : 'bash-sandbox',
+}
+
+/** Values of a removed section whose surviving entry also renamed a field, so the section cannot
+ * be written as read. `agent-presets` held the user's saved choice in `default`, a name the
+ * registry reserves for the composition's own default; the saved choice is `selectedDefault`.
+ * A section without `default` carries no saved choice, and {@link cloneJsonShaped} drops the
+ * `undefined` from the write. */
+const LEGACY_SECTION_FIELDS: Record<string, (values: Record<string, unknown>) => Record<string, unknown>> = {
+  'agent-presets': ({ default: selected, ...rest }) => ({ ...rest, selectedDefault: selected }),
 }
 
 /** Resolve the inherited layers alone, or keep their raw values when required fields arrive only through the profile.
@@ -235,7 +246,8 @@ export class SettingsForms extends Service {
     void ctx[Context.root].loader.await().then(() => this.importLegacyDocument()).catch((error: unknown) => { ctx.logger.error(error) })
   }
 
-  /** Move the sections of the removed `settings.yaml` into the active profile once the Loader has settled every entry.
+  /** Move the sections of the removed `settings.yaml` into the active profile once the Loader has settled every entry,
+   * under the entry id and field names the running composition carries.
    * The document is renamed before the first write, so a partial import never repeats; a section the running
    * composition rejects is logged and remains only in the renamed file. */
   private async importLegacyDocument(): Promise<void> {
@@ -244,11 +256,12 @@ export class SettingsForms extends Service {
     if (!existsSync(path)) return
     const imported = `${path}.imported`
     await rename(path, imported)
-    const sections = parse(await readFile(imported, 'utf8')) as Record<string, object> | null
+    const sections = parse(await readFile(imported, 'utf8')) as Record<string, Record<string, unknown>> | null
     for (const [section, values] of Object.entries(sections ?? {})) {
       const ns = LEGACY_SECTION_ENTRIES[section] ?? section
       try {
-        await this.update(ns, values)
+        const rename = LEGACY_SECTION_FIELDS[section]
+        await this.update(ns, rename === undefined ? values : rename(values))
       } catch (error) {
         this.ownerContext.logger.warn('settings: section %s of %s was not imported into entry %s', section, imported, ns)
         this.ownerContext.logger.warn(error)

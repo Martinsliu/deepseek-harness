@@ -15,6 +15,9 @@ it('imports settings.yaml into the profile once and applies the imported values'
     'ui-theme:', '  fontSize: 16',
     'ui-developer-tools:', '  enabled: false',
     'ui-onboarding:', `  welcomeNoticeVersion: '${WELCOME_NOTICE_VERSION}'`,
+    'agent-presets:', '  default: minimal', '  modeSelectionEnabled: false',
+    'subagent-model-selection:', '  enabled: true',
+    '  allowedModels:', '    - provider: deepseek-official', '      model: deepseek-flash',
     '',
   ].join('\n'))
   const scaffold = await launchWebScaffold({ harnessHome, welcomeNoticePending: true })
@@ -27,6 +30,13 @@ it('imports settings.yaml into the profile once and applies the imported values'
     await expect.poll(() => config('ui-theme')?.['fontSize'], { timeout: 10_000 }).toBe(16)
     expect(config('ui-settings')?.['enabled']).toBe(false)
     expect(config('ui-settings-general')?.['welcomeNoticeVersion']).toBe(WELCOME_NOTICE_VERSION)
+    // Renamed sections carry their values under the names their owning entry uses now:
+    // `agent-presets` held the user's preset choice, which the registry keeps in
+    // `selectedDefault` beside the composition's own `default`.
+    await expect.poll(() => config('agent-preset-registry')?.['selectedDefault'], { timeout: 10_000 }).toBe('minimal')
+    expect(config('agent-preset-registry')?.['default']).toBe('standard')
+    expect(config('agent-preset-registry')?.['modeSelectionEnabled']).toBe(false)
+    await expect.poll(() => config('subagent-model-selection-settings')?.['enabled'], { timeout: 10_000 }).toBe(true)
     expect(existsSync(join(harnessHome, 'settings.yaml'))).toBe(false)
     expect(readFileSync(join(harnessHome, 'settings.yaml.imported'), 'utf8')).toContain('fontSize: 16')
 

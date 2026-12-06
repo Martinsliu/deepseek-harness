@@ -352,6 +352,25 @@ it('imports the removed settings.yaml into the profile once and keeps rejected s
   expect(blocked.agentDefaultModel.currentSelection().model).toBe('legacy')
 })
 
+it('imports a removed section under the entry id and field names its owning entry carries now', async () => {
+  const { ctx, home, profile, start } = await fixture({ presetRegistry: true })
+  await ctx.fiber.dispose()
+  writeFileSync(join(home, 'settings.yaml'), 'agent-presets:\n  default: minimal\n  modeSelectionEnabled: false\n')
+  const restored = await start()
+  type Row = { id?: string; config?: Record<string, unknown> }
+  const written = (): Row[] => parse(readFileSync(profile.patchPath, 'utf8')) as Row[]
+  // 0.1.6 saved the user's choice as `default`; the registry reserves that name for the
+  // composition's own default, so the import lands the choice in `selectedDefault` and leaves
+  // the composed `default` untouched.
+  await vi.waitFor(() => {
+    expect(written().find(row => row.id === 'agent-preset-registry')?.config).toMatchObject({
+      default: 'standard', selectedDefault: 'minimal', modeSelectionEnabled: false,
+    })
+  })
+  expect(restored.settings.describe({ redactSecrets: true }).find(row => row.ns === 'agent-preset-registry')!.value)
+    .toMatchObject({ selectedDefault: 'minimal', modeSelectionEnabled: false })
+})
+
 it('describes an entry whose required field only the profile supplies, and reports a failed refresh instead of crashing', async () => {
   const { ctx, profile, start } = await fixture({
     schema: z.object({ ordinary: z.string(), required: z.string().required(), count: z.number().default(2).volatile() }),
