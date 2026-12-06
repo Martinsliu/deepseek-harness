@@ -14,6 +14,7 @@ import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import type { Session, SessionEvent, SessionHeader, SessionId as SessionIdType } from '@deepseek-ai/dsh-session'
 import SessionPersistence, {
+  SessionFormatUnsupportedError,
   SessionPersistenceNotFoundError,
   type SessionPersistenceRevision,
   SessionReadOnlyError,
@@ -102,6 +103,8 @@ class TestHandle implements SessionHandle {
     TestPersistence.reads.set(this.id, (TestPersistence.reads.get(this.id) ?? 0) + 1)
     TestPersistence.readSignals.push(options?.signal)
     if (TestPersistence.failure !== undefined) throw TestPersistence.failure
+    const sessionFailure = TestPersistence.failures.get(this.id)
+    if (sessionFailure !== undefined) throw sessionFailure
     const entry = TestPersistence.entries.get(this.id)
     if (entry === undefined) throw new SessionPersistenceNotFoundError(this.id)
     await TestPersistence.readEffect?.(entry, options?.signal)
@@ -148,6 +151,8 @@ class TestPersistence extends SessionPersistence {
   static listEffect: ((signal?: AbortSignal) => void | Promise<void>) | undefined
   static listOverride: (() => SessionPersistenceSnapshot[]) | undefined
   static failure: unknown
+  /** Per-session read failures, for a store where only some logs are unreadable. */
+  static failures = new Map<SessionIdType, unknown>()
 
   static reset(entries: readonly { meta: SessionHeader; events: SessionEvent[] }[] = []): void {
     this.entries = new Map()
@@ -162,6 +167,7 @@ class TestPersistence extends SessionPersistence {
     this.listEffect = undefined
     this.listOverride = undefined
     this.failure = undefined
+    this.failures = new Map()
   }
 
   static set(entry: { meta: SessionHeader; events: SessionEvent[] }): void {
@@ -916,6 +922,33 @@ describe('SQLite reconciliation and source lifecycle', () => {
 
     await expect(ctx.sessionQuery.searchSessions({ query: 'attached' }))
       .resolves.toMatchObject({ items: [{ header: { id: brandString<SessionId>('attached') } }] })
+  })
+
+  it('skips one stored session this build cannot interpret and still searches the rest', async () => {
+    const poisoned = header('poisoned', 5)
+    const readable = header('readable', 10)
+    TestPersistence.reset([
+      { meta: poisoned, events: messageEvents('poisoned needle') },
+      { meta: readable, events: messageEvents('readable needle') },
+    ])
+    TestPersistence.failures.set(poisoned.id, new SessionFormatUnsupportedError('unmigratable generation'))
+    const ctx = await liveContext()
+    await ctx.plugin(TestPersistence)
+
+    await expect(ctx.sessionQuery.searchSessions({ query: 'readable' }))
+      .resolves.toMatchObject({ items: [{ header: readable, live: false, persisted: true }] })
+    await expect(ctx.sessionQuery.searchSessions({ query: 'poisoned' })).resolves.toEqual({ items: [] })
+  })
+
+  it('propagates a stored-session read failure that is not specific to that session', async () => {
+    const failing = header('failing', 5)
+    TestPersistence.reset([{ meta: failing, events: messageEvents('failing needle') }])
+    TestPersistence.failures.set(failing.id, 'offline')
+    const ctx = await liveContext()
+    await ctx.plugin(TestPersistence)
+
+    await expect(ctx.sessionQuery.searchSessions({ query: 'needle' }))
+      .rejects.toThrow(expectCode('SESSION_QUERY_PERSISTENCE_FAILED'))
   })
 
   it('prefers a live owner that attaches during a persisted read and never mutates the store', async () => {

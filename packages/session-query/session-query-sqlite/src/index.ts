@@ -26,6 +26,7 @@ import SessionQueryEngine, {
   readColdSessionLog,
 } from '@deepseek-ai/dsh-session-query'
 import type {
+  ColdSessionLog,
   Config as SessionQueryConfig,
   SessionEventSearchDocument,
   SessionEventSearchHit,
@@ -520,7 +521,19 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
             // live-preferred.
             if (initiallyLive.has(entry.header.id) || this.ctx.sessions.get(entry.header.id) !== undefined) continue
             assertNotAborted(signal)
-            const loaded = await readColdSessionLog(persistence, entry.header.id, signal)
+            let loaded: ColdSessionLog | undefined
+            try {
+              loaded = await readColdSessionLog(persistence, entry.header.id, signal)
+            } catch (error: unknown) {
+              if (!isUnreadableStoredSession(error)) throw error
+              // One stored log this build cannot interpret must not withhold every other session
+              // behind "storage unavailable": it stays unindexed, like a session the store no
+              // longer holds. The event-query paths tolerate the same per-session failure.
+              this.ctx.logger.warn(
+                'session-search skipped stored session %s: %s', entry.header.id, errorMessage(error),
+              )
+            }
+            if (loaded === undefined) continue
             assertNotAborted(signal)
             assertSessionHeadersCompatible(entry.header, loaded.header)
             entry.loaded = observeSession(loaded.header, loaded.inheritedEventCount, loaded.events)
@@ -1113,6 +1126,23 @@ function waitWithAbort<T>(promise: Promise<T>, signal: AbortSignal | undefined):
 
 function isAbort(error: unknown): boolean {
   return error instanceof SessionQueryError && error.code === 'SESSION_QUERY_ABORTED'
+}
+
+/** Stored-session failures that say nothing about the rest of the store: a log this build refuses
+ * to interpret, and contents that fail validation. Persistence is a type import here, so both
+ * error classes are matched by name. */
+const UNREADABLE_STORED_SESSION_ERRORS = new Set([
+  'SessionFormatUnsupportedError',
+  'SessionPersistenceCorruptionError',
+])
+
+/**
+ * Whether one stored session is unreadable by this build, as opposed to the store being unavailable.
+ * @param error - the failure one stored-session read raised.
+ * @returns true when only that session is affected.
+ */
+function isUnreadableStoredSession(error: unknown): boolean {
+  return error instanceof Error && UNREADABLE_STORED_SESSION_ERRORS.has(error.name)
 }
 
 function asError(error: unknown): Error {
